@@ -1,8 +1,8 @@
 # A4AIA04-Driver
 
 Python-драйвер платы АЦП **A4AIA04** (4-канальный сбор напряжения/тока по **RS-485, Modbus RTU**)
-и **16-канального RS-485 релейного модуля**, а также готовый скрипт **DC-вольтметра**
-с переключением режимов измерения через реле.
+и **16-канального RS-485 релейного модуля**, а также готовые **DC-вольтметры**
+(консольный и многооконный GUI на Dear PyGui) с переключением режимов измерения через реле.
 
 ## Состав проекта
 
@@ -12,8 +12,10 @@ a4aia04/
   modbus_rtu.py      минимальный Modbus RTU мастер (FC01/03/05/06/0F/10) поверх pyserial
   driver.py          драйвер платы A4AIA04: чтение каналов, конфигурация, скан шины
   relay16.py         драйвер 16-канального RS-485 релейного модуля
+  modes.py           таблица режимов измерения (общая для консоли и GUI)
 scripts/
-  voltmeter_dc.py    вольтметр DC с переключением режимов через реле
+  voltmeter_dc.py    консольный вольтметр DC
+  voltmeter_gui.py   многооконный GUI-вольтметр (Dear PyGui)
   relay16_control.py CLI для управления реле
 docs/
   wiring.md          схема подключения
@@ -22,33 +24,55 @@ docs/
 ## Установка
 
 ```bash
-pip install -r requirements.txt   # нужен только pyserial
+pip install -r requirements.txt   # pyserial + dearpygui
 ```
 
 ## Быстрый старт
 
 ```bash
-# Список режимов измерения
-python scripts/voltmeter_dc.py -p /dev/ttyUSB0 --list-modes
-
-# Вольтметр, канал CH1 (0..5 В), реле переключает режимы
+# Консольный вольтметр, режим 0..5 В
 python scripts/voltmeter_dc.py -p /dev/ttyUSB0 --mode ch1
 
 # До 50 В через делитель 1:10 (реле 3)
 python scripts/voltmeter_dc.py -p /dev/ttyUSB0 --mode div10
+
+# Многооконный GUI
+python scripts/voltmeter_gui.py -p /dev/ttyUSB0
 
 # Управление реле из консоли
 python scripts/relay16_control.py -p /dev/ttyUSB0 status
 python scripts/relay16_control.py -p /dev/ttyUSB0 on 1 3
 ```
 
-Пример из кода:
+## GUI (Dear PyGui, многооконный режим)
+
+`python scripts/voltmeter_gui.py -p /dev/ttyUSB0` открывает плавающие окна:
+
+| Окно | Назначение |
+|------|-----------|
+| Подключение | порт, скорость, адреса АЦП и реле, Connect/Disconnect, статус и ошибки |
+| Вольтметр | выбор режима, крупное текущее показание, число замеров и период, Старт/Стоп |
+| График | живой график U(t) |
+| Статистика | min / max / среднее / число замеров, сброс |
+| Реле | сетка 4x4 кнопок K1..K16 для ручного переключения, Все ВКЛ / Все ВЫКЛ |
+
+Опрос АЦП идёт в отдельном потоке, GUI не блокируется. Все окна можно двигать
+и раскладывать как удобно.
+
+Примечание о шрифтах: стандартный шрифт Dear PyGui не содержит кириллицы.
+Скрипт автоматически ищет системный TTF с кириллицей (Segoe UI, Arial, DejaVu Sans);
+если не находит, надписи переключаются на английский. Свой шрифт можно
+задать ключом `--font C:/path/to/font.ttf`.
+
+## Пример из кода
 
 ```python
-from a4aia04 import A4AIA04, Relay16
+from a4aia04 import A4AIA04, ModbusRtuClient, Relay16
 
-adc = A4AIA04("/dev/ttyUSB0", address=1)
-relay = Relay16("/dev/ttyUSB0", address=2)
+# АЦП и реле висят на одной шине - один клиент (один COM-порт)
+client = ModbusRtuClient("/dev/ttyUSB0")
+adc = A4AIA04(client=client, address=1)
+relay = Relay16(client=client, address=2)
 
 relay.all_off()
 relay.on(1)                      # режим: вход CH1 напрямую
