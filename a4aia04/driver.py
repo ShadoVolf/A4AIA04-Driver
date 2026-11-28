@@ -15,12 +15,15 @@ CH2  V2 - напряжение    0x0001    0..10 В    0.01 В    1 %
 CH3  C1 - ток           0x0002    0..20 мА   0.1 мА    1 %
 CH4  C2 - ток           0x0003    0..20 мА   0.1 мА    1 %
 ==== ================== ========= ========== ========= =================
+
+Плата и релейный модуль обычно висят на одном COM-порте: передайте
+общий ModbusRtuClient в параметре client, адреса устройств задаются
+отдельно.
 """
 
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
 
 from .modbus_rtu import ModbusRtuClient
@@ -96,11 +99,12 @@ class A4AIA04:
 
     Пример::
 
-        from a4aia04 import A4AIA04
+        from a4aia04 import A4AIA04, ModbusRtuClient, Relay16
 
-        adc = A4AIA04("/dev/ttyUSB0", address=1)
-        print(adc.read_channel(1))          # CH1: 3.42 В
-        print(adc.read_all())               # все 4 канала
+        client = ModbusRtuClient("/dev/ttyUSB0")
+        adc = A4AIA04(client=client, address=1)
+        relay = Relay16(client=client, address=2)
+        print(adc.read_channel(1))          # CH1 (V1): 3.42 В
     """
 
     #: Описания каналов, индекс = номер канала - 1
@@ -108,7 +112,7 @@ class A4AIA04:
 
     def __init__(
         self,
-        port: str,
+        port: str | None = None,
         *,
         baudrate: int = 9600,
         address: int = 1,
@@ -116,10 +120,10 @@ class A4AIA04:
         retries: int = 1,
         client: ModbusRtuClient | None = None,
     ) -> None:
+        self.address = address
         self._client = client or ModbusRtuClient(
             port=port, baudrate=baudrate, timeout=timeout, slave=address, retries=retries
         )
-        self.address = self._client.slave
 
     @property
     def client(self) -> ModbusRtuClient:
@@ -139,17 +143,17 @@ class A4AIA04:
     def read_raw(self, channel: int) -> int:
         """Сырое значение канала (1..4) как целое число."""
         info = self.channel_info(channel)
-        return self._client.read_holding_registers(info.register, 1)[0]
+        return self._client.read_holding_registers(info.register, 1, slave=self.address)[0]
 
     def read_channel(self, channel: int) -> Reading:
         """Измерение одного канала с пересчётом в инженерные единицы."""
         info = self.channel_info(channel)
-        raw = self._client.read_holding_registers(info.register, 1)[0]
+        raw = self._client.read_holding_registers(info.register, 1, slave=self.address)[0]
         return Reading(channel=info, raw=raw, value=raw * info.scale)
 
     def read_all(self) -> list[Reading]:
         """Измерение всех четырёх каналов одним запросом."""
-        regs = self._client.read_holding_registers(REG_CH1, len(CHANNELS))
+        regs = self._client.read_holding_registers(REG_CH1, len(CHANNELS), slave=self.address)
         readings: list[Reading] = []
         for info, raw in zip(CHANNELS, regs):
             readings.append(Reading(channel=info, raw=raw, value=raw * info.scale))
@@ -177,16 +181,15 @@ class A4AIA04:
         """Сменить Modbus-адрес платы (вступает в силу сразу)."""
         if not 1 <= new_address <= 247:
             raise ValueError("Адрес должен быть 1..247")
-        self._client.write_register(REG_DEVICE_ADDRESS, new_address)
+        self._client.write_register(REG_DEVICE_ADDRESS, new_address, slave=self.address)
         self.address = new_address
-        self._client.slave = new_address
         log.info("Новый адрес платы: %d", new_address)
 
     def set_baudrate(self, baud: int) -> None:
         """Сменить скорость порта платы (после смены переподключитесь)."""
         if baud not in BAUD_CODES:
             raise ValueError(f"Скорость {baud} не поддерживается. Доступны: {sorted(BAUD_CODES)}")
-        self._client.write_register(REG_BAUD_RATE, BAUD_CODES[baud])
+        self._client.write_register(REG_BAUD_RATE, BAUD_CODES[baud], slave=self.address)
         log.info("Скорость платы изменена на %d бод", baud)
 
     # ------------------------------------------------------------------ #

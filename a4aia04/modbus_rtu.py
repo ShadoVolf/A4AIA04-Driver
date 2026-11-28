@@ -10,6 +10,9 @@ RS-485 релейных модулей:
 * FC 0x0F - запись нескольких битов;
 * FC 0x10 - запись нескольких регистров.
 
+Все методы принимают опциональный параметр slave: один клиент
+(и один COM-порт) может обслуживать несколько устройств на шине.
+
 Единственная внешняя зависимость - pyserial.
 """
 
@@ -113,9 +116,6 @@ class ModbusRtuClient:
             chunk = self._serial.read(count - len(buf))
             if chunk:
                 buf.extend(chunk)
-            elif not buf:
-                # Первый байт ещё не пришёл - продолжаем ждать до дедлайна.
-                continue
         return buf
 
     def _check_crc(self, frame: bytes) -> None:
@@ -127,20 +127,22 @@ class ModbusRtuClient:
                 f"Неверная CRC: ожидалось {expected.hex()}, получено {frame[-2:].hex()}"
             )
 
-    def _transact(self, function: int, payload: bytes, expected_len: int | None) -> bytes:
-        frame = bytes([self.slave, function]) + payload
+    def _transact(self, function: int, payload: bytes, expected_len: int | None,
+                  slave: int) -> bytes:
+        frame = bytes([slave, function]) + payload
         frame += crc16(frame)
 
         last_error: Exception | None = None
         for attempt in range(self.retries + 1):
             try:
-                return self._transact_once(function, frame, expected_len)
+                return self._transact_once(function, frame, expected_len, slave)
             except ModbusTimeout as exc:
                 last_error = exc
                 log.warning("Попытка %d: %s", attempt + 1, exc)
         raise last_error  # type: ignore[misc]
 
-    def _transact_once(self, function: int, request: bytes, expected_len: int | None) -> bytes:
+    def _transact_once(self, function: int, request: bytes, expected_len: int | None,
+                       slave: int) -> bytes:
         self._flush_input()
         self._serial.write(request)
         self._serial.flush()
@@ -150,8 +152,8 @@ class ModbusRtuClient:
         head = self._read_until(2, deadline)
         if len(head) < 2:
             raise ModbusTimeout("Нет ответа от устройства (таймаут)")
-        if head[0] != self.slave:
-            raise ModbusTimeout(f"Чужой адрес в ответе: {head[0]}, ожидался {self.slave}")
+        if head[0] != slave:
+            raise ModbusTimeout(f"Чужой адрес в ответе: {head[0]}, ожидался {slave}")
 
         resp_func = head[1]
         if resp_func & _F_EXCEPTION:
@@ -176,41 +178,51 @@ class ModbusRtuClient:
     # Публичный API
     # ------------------------------------------------------------------ #
 
-    def read_holding_registers(self, start: int, count: int) -> list[int]:
+    def read_holding_registers(self, start: int, count: int,
+                               slave: int | None = None) -> list[int]:
         """FC03: чтение holding-регистров."""
         if not 1 <= count <= 125:
             raise ValueError("count должен быть 1..125")
-        resp = self._transact(0x03, struct.pack(">HH", start, count), 5 + 2 * count)
+        addr = slave or self.slave
+        resp = self._transact(0x03, struct.pack(">HH", start, count), 5 + 2 * count, addr)
         byte_count = resp[2]
         return list(struct.unpack(f">{byte_count // 2}H", resp[3 : 3 + byte_count]))
 
-    def read_input_registers(self, start: int, count: int) -> list[int]:
+    def read_input_registers(self, start: int, count: int,
+                             slave: int | None = None) -> list[int]:
         """FC04: чтение input-регистров."""
         if not 1 <= count <= 125:
             raise ValueError("count должен быть 1..125")
-        resp = self._transact(0x04, struct.pack(">HH", start, count), 5 + 2 * count)
+        addr = slave or self.slave
+        resp = self._transact(0x04, struct.pack(">HH", start, count), 5 + 2 * count, addr)
         byte_count = resp[2]
         return list(struct.unpack(f">{byte_count // 2}H", resp[3 : 3 + byte_count]))
 
-    def write_register(self, reg: int, value: int) -> int:
+    def write_register(self, reg: int, value: int,
+                       slave: int | None = None) -> int:
         """FC06: запись одного регистра. Возвращает записанное значение."""
-        resp = self._transact(0x06, struct.pack(">HH", reg, value), 8)
+        addr = slave or self.slave
+        resp = self._transact(0x06, struct.pack(">HH", reg, value), 8, addr)
         return struct.unpack(">H", resp[4:6])[0]
 
-    def write_registers(self, start: int, values: list[int]) -> int:
+    def write_registers(self, start: int, values: list[int],
+                        slave: int | None = None) -> int:
         """FC10 (0x10): запись нескольких регистров. Возвращает число записанных."""
         count = len(values)
         if not 1 <= count <= 123:
             raise ValueError("Количество регистров должно быть 1..123")
+        addr = slave or self.slave
         payload = struct.pack(">HHB", start, count, 2 * count)
         payload += struct.pack(f">{count}H", *values)
-        resp = self._transact(0x10, payload, 8)
+        resp = self._transact(0x10, payload, 8, addr)
         return struct.unpack(">H", resp[4:6])[0]
 
-    def read_coils(self, start: int, count: int) -> list[bool]:
+    def read_coils(self, start: int, count: int,
+                   slave: int | None = None) -> list[bool]:
         """FC01: чтение битов (coils)."""
         byte_count = (count + 7) // 8
-        resp = self._transact(0x01, struct.pack(">HH", start, count), 5 + byte_count)
+        addr = slave or self.slave
+        resp = self._transact(0x01, struct.pack(">HH", start, count), 5 + byte_count, addr)
         data = resp[3 : 3 + resp[2]]
         bits: list[bool] = []
         for byte in data:
@@ -220,21 +232,25 @@ class ModbusRtuClient:
                 bits.append(bool((byte >> bit) & 1))
         return bits
 
-    def write_coil(self, coil: int, value: bool) -> None:
+    def write_coil(self, coil: int, value: bool,
+                   slave: int | None = None) -> None:
         """FC05: запись одного бита."""
+        addr = slave or self.slave
         payload = struct.pack(">HH", coil, 0xFF00 if value else 0x0000)
-        self._transact(0x05, payload, 8)
+        self._transact(0x05, payload, 8, addr)
 
-    def write_coils(self, start: int, values: list[bool]) -> int:
+    def write_coils(self, start: int, values: list[bool],
+                    slave: int | None = None) -> int:
         """FC0F (0x0F): запись нескольких битов. Возвращает число записанных."""
         count = len(values)
         byte_count = (count + 7) // 8
+        addr = slave or self.slave
         data = bytearray(byte_count)
         for i, val in enumerate(values):
             if val:
                 data[i // 8] |= 1 << (i % 8)
         payload = struct.pack(">HHB", start, count, byte_count) + bytes(data)
-        resp = self._transact(0x0F, payload, 8)
+        resp = self._transact(0x0F, payload, 8, addr)
         return struct.unpack(">H", resp[4:6])[0]
 
     # ------------------------------------------------------------------ #

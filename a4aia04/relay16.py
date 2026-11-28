@@ -5,6 +5,9 @@
 функции Modbus FC01 (чтение), FC05/FC0F (запись). Если ваш модуль
 использует кастомный протокол (например, кадры вида FF 55 ...) -
 используйте вариант прошивки с Modbus RTU либо допишите транспорт.
+
+Модуль и плата АЦП обычно висят на одном COM-порте: передайте общий
+ModbusRtuClient в параметре client, адрес модуля задаётся отдельно.
 """
 
 from __future__ import annotations
@@ -26,14 +29,14 @@ class Relay16:
         from a4aia04 import Relay16
 
         relay = Relay16("/dev/ttyUSB0", address=2)
-        relay.on(1)          # включить реле 1
-        print(relay.states())# [True, False, ...]
+        relay.on(1)           # включить реле 1
+        print(relay.states()) # [True, False, ...]
         relay.all_off()
     """
 
     def __init__(
         self,
-        port: str,
+        port: str | None = None,
         *,
         baudrate: int = 9600,
         address: int = 2,
@@ -45,10 +48,10 @@ class Relay16:
         if not 1 <= channels <= 64:
             raise ValueError("channels должен быть 1..64")
         self.channels = channels
+        self.address = address
         self._client = client or ModbusRtuClient(
             port=port, baudrate=baudrate, timeout=timeout, slave=address, retries=retries
         )
-        self.address = self._client.slave
 
     @property
     def client(self) -> ModbusRtuClient:
@@ -56,20 +59,19 @@ class Relay16:
 
     # ------------------------------------------------------------------ #
 
-    @staticmethod
-    def _check_channel(channel: int, channels: int) -> None:
-        if not 1 <= channel <= channels:
-            raise ValueError(f"Номер реле должен быть 1..{channels}")
+    def _check_channel(self, channel: int) -> None:
+        if not 1 <= channel <= self.channels:
+            raise ValueError(f"Номер реле должен быть 1..{self.channels}")
 
     def on(self, channel: int) -> None:
         """Включить реле (1..16)."""
-        self._check_channel(channel, self.channels)
-        self._client.write_coil(channel - 1, True)
+        self._check_channel(channel)
+        self._client.write_coil(channel - 1, True, slave=self.address)
 
     def off(self, channel: int) -> None:
         """Выключить реле (1..16)."""
-        self._check_channel(channel, self.channels)
-        self._client.write_coil(channel - 1, False)
+        self._check_channel(channel)
+        self._client.write_coil(channel - 1, False, slave=self.address)
 
     def set(self, channel: int, state: bool) -> None:
         """Установить реле в состояние True/False."""
@@ -83,26 +85,26 @@ class Relay16:
 
     def state(self, channel: int) -> bool:
         """Текущее состояние реле (True = замкнуто)."""
-        self._check_channel(channel, self.channels)
-        return self._client.read_coils(channel - 1, 1)[0]
+        self._check_channel(channel)
+        return self._client.read_coils(channel - 1, 1, slave=self.address)[0]
 
     def states(self) -> list[bool]:
         """Состояния всех реле одним запросом (индекс 0 = реле 1)."""
-        return self._client.read_coils(0, self.channels)
+        return self._client.read_coils(0, self.channels, slave=self.address)
 
     def set_all(self, states: Sequence[bool]) -> None:
         """Установить все реле сразу (длина списка = числу реле)."""
         if len(states) != self.channels:
             raise ValueError(f"Ожидается {self.channels} значений")
-        self._client.write_coils(0, list(states))
+        self._client.write_coils(0, list(states), slave=self.address)
 
     def all_on(self) -> None:
         """Включить все реле."""
-        self._client.write_coils(0, [True] * self.channels)
+        self._client.write_coils(0, [True] * self.channels, slave=self.address)
 
     def all_off(self) -> None:
         """Выключить все реле."""
-        self._client.write_coils(0, [False] * self.channels)
+        self._client.write_coils(0, [False] * self.channels, slave=self.address)
 
     def pulse(self, channel: int, seconds: float) -> None:
         """Включить реле на заданное время, затем выключить."""
